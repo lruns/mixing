@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>Blend</title></head>
+<body>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+#app{padding:1rem;font-family:var(--font-sans)}
+#hud{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+#score-block{min-width:60px}
+#score-label{font-size:11px;color:var(--color-text-secondary)}
+#score-val{font-size:20px;font-weight:500;color:var(--color-text-primary)}
+#combo-block{min-width:60px}
+#combo-label{font-size:11px;color:var(--color-text-secondary)}
+#combo-val{font-size:20px;font-weight:500;color:#EF9F27}
+#timer-wrap{flex:1;height:8px;background:var(--color-background-secondary);border-radius:4px;overflow:hidden;border:0.5px solid var(--color-border-tertiary)}
+#timer-bar{height:100%;width:100%;background:#639922;border-radius:4px;transition:width 0.1s linear,background 0.3s}
+#time-num{font-size:13px;color:var(--color-text-secondary);min-width:24px;text-align:right}
+#queue-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+#queue-label{font-size:12px;color:var(--color-text-secondary);white-space:nowrap}
+#queue-balls{display:flex;gap:6px;align-items:center}
+.qball{width:24px;height:24px;border-radius:50%;border:2px solid rgba(0,0,0,0.15);transition:transform 0.15s;flex-shrink:0}
+.qball.active{transform:scale(1.4);border-color:rgba(0,0,0,0.4)}
+#actions{display:flex;gap:8px;margin-bottom:6px;align-items:center}
+#hint{font-size:12px;color:var(--color-text-secondary);min-height:16px;flex:1}
+#btn-reroll{font-size:12px;padding:4px 10px;color:var(--color-text-secondary);white-space:nowrap}
+canvas{display:block;margin:0 auto;cursor:pointer}
+#status{text-align:center;font-size:12px;color:var(--color-text-secondary);margin-top:4px;min-height:16px}
+#btn-row{display:flex;gap:8px;justify-content:center;margin-top:8px}
+#overlay{display:none;text-align:center;padding:1.5rem 1rem;background:var(--color-background-primary);border:0.5px solid var(--color-border-tertiary);border-radius:var(--border-radius-lg);margin-top:8px}
+#overlay h2{font-size:18px;font-weight:500;margin-bottom:6px;color:var(--color-text-primary)}
+#overlay p{font-size:13px;color:var(--color-text-secondary);margin-bottom:10px}
+</style>
+
+<h2 class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">Blend v4 — очередь только из цветов которых нет на графе</h2>
+
+<div id="app">
+  <div id="hud">
+    <div id="score-block"><div id="score-label">очки</div><div id="score-val">0</div></div>
+    <div id="combo-block"><div id="combo-label">комбо</div><div id="combo-val">x1</div></div>
+    <div id="timer-wrap"><div id="timer-bar"></div></div>
+    <div id="time-num">30</div>
+  </div>
+  <div id="queue-row">
+    <span id="queue-label">Очередь:</span>
+    <div id="queue-balls"></div>
+  </div>
+  <div id="actions">
+    <div id="hint"></div>
+    <button id="btn-reroll">Сменить цвет узла −3с</button>
+  </div>
+  <canvas id="c" width="560" height="360"></canvas>
+  <div id="status"></div>
+  <div id="btn-row">
+    <button id="btn-deselect">Отменить выбор</button>
+    <button id="btn-restart">Новая игра</button>
+  </div>
+  <div id="overlay">
+    <h2 id="ov-title">Игра окончена</h2>
+    <p id="ov-body"></p>
+    <button id="btn-ov-restart">Играть снова</button>
+  </div>
+</div>
+
+<script>
+const canvas=document.getElementById('c'),ctx=canvas.getContext('2d');
+const W=canvas.width,H=canvas.height;
+const CX=W/2,CY=H/2-10;
+
+const COLORS={
+  red:   {hex:'#E24B4A',name:'Красный'},
+  yellow:{hex:'#EF9F27',name:'Жёлтый'},
+  blue:  {hex:'#378ADD',name:'Синий'},
+  orange:{hex:'#D85A30',name:'Оранжевый'},
+  green: {hex:'#639922',name:'Зелёный'},
+  purple:{hex:'#7F77DD',name:'Фиолетовый'},
+};
+const BASE=['red','yellow','blue'];
+const MIXED=['orange','green','purple'];
+const MIX={
+  'red+yellow':'orange','yellow+red':'orange',
+  'yellow+blue':'green','blue+yellow':'green',
+  'red+blue':'purple','blue+red':'purple',
+};
+const POSITIONS=[
+  {x:CX,      y:CY-130},
+  {x:CX+130,  y:CY-55},
+  {x:CX+115,  y:CY+85},
+  {x:CX,      y:CY+140},
+  {x:CX-115,  y:CY+85},
+  {x:CX-130,  y:CY-55},
+];
+const EDGES=[[0,1],[1,2],[2,3],[3,4],[4,5],[5,0],[0,3],[1,4],[2,5]];
+const NODE_R=30;
+
+let nodes=[],selected=null,queue=[],combo=1;
+let score=0,timeLeft=30,maxTime=30,alive=false;
+let timerInterval=null,particles=[];
+let rerollMode=false;
+
+function rnd(arr){return arr[Math.floor(Math.random()*arr.length)];}
+
+function colorsOnGraph(){return new Set(nodes.map(n=>n.color));}
+
+function nextQueueColor(exclude=[]){
+  const onGraph=colorsOnGraph();
+  const excludeSet=new Set(exclude);
+  const candidates=MIXED.filter(c=>!onGraph.has(c)&&!excludeSet.has(c));
+  if(candidates.length) return rnd(candidates);
+  return rnd(MIXED.filter(c=>!excludeSet.has(c)).length?MIXED.filter(c=>!excludeSet.has(c)):MIXED);
+}
+
+function buildQueue(size=5){
+  const q=[];
+  for(let i=0;i<size;i++){
+    q.push(nextQueueColor(q.slice(-1)));
+  }
+  return q;
+}
+
+function refreshQueueHead(){
+  queue[0]=nextQueueColor(queue.slice(1,2));
+}
+
+function mixKey(a,b){return MIX[a+'+'+b]||null;}
+function areNeighbors(a,b){return EDGES.some(([x,y])=>(x===a&&y===b)||(x===b&&y===a));}
+
+function renderQueue(){
+  const wrap=document.getElementById('queue-balls');
+  wrap.innerHTML='';
+  queue.forEach((c,i)=>{
+    const d=document.createElement('div');
+    d.className='qball'+(i===0?' active':'');
+    d.style.background=COLORS[c]?COLORS[c].hex:'#ccc';
+    d.title=(COLORS[c]?COLORS[c].name:c);
+    wrap.appendChild(d);
+  });
+}
+
+function initGame(){
+  alive=true;score=0;timeLeft=30;maxTime=30;selected=null;particles=[];combo=1;rerollMode=false;
+  nodes=POSITIONS.map((p,i)=>({...p,color:rnd(BASE),id:i}));
+  queue=buildQueue(5);
+  updateHUD();renderQueue();
+  clearInterval(timerInterval);
+  timerInterval=setInterval(tick,100);
+  document.getElementById('overlay').style.display='none';
+  setStatus('Кликни узел — потом соседний чтобы смешать');
+  setHint('');
+  draw();
+}
+
+function tick(){
+  if(!alive)return;
+  timeLeft=Math.max(0,timeLeft-0.1);
+  updateHUD();
+  if(timeLeft<=0)endGame();
+  updateParticles();
+  draw();
+}
+
+function updateHUD(){
+  document.getElementById('score-val').textContent=Math.round(score);
+  document.getElementById('combo-val').textContent='x'+combo;
+  document.getElementById('time-num').textContent=Math.round(timeLeft);
+  const pct=timeLeft/maxTime;
+  const bar=document.getElementById('timer-bar');
+  bar.style.width=(pct*100)+'%';
+  bar.style.background=pct>0.5?'#639922':pct>0.25?'#EF9F27':'#E24B4A';
+}
+
+function setHint(t){document.getElementById('hint').textContent=t;}
+function setStatus(t){document.getElementById('status').textContent=t;}
+
+function tryMix(nA,nB){
+  const result=mixKey(nA.color,nB.color);
+  if(!result){
+    setHint(COLORS[nA.color].name+' + '+COLORS[nB.color].name+' — не смешиваются, −2с');
+    timeLeft=Math.max(0,timeLeft-2);
+    combo=1;updateHUD();return;
+  }
+  nB.color=result;
+  nA.color=rnd(BASE);
+
+  const target=queue[0];
+  if(result===target){
+    const points=(100+Math.round(timeLeft))*combo;
+    score+=points;
+    timeLeft=Math.min(maxTime,timeLeft+4);
+    combo=Math.min(combo+1,8);
+    spawnParticles(nB.x,nB.y,COLORS[result].hex);
+    queue.shift();
+    nB.color=rnd(BASE);
+    queue.push(nextQueueColor(queue.slice(-1)));
+    refreshQueueHead();
+    setHint('+'+Math.round(points)+' очков! Комбо x'+combo+' — +4с');
+    renderQueue();updateHUD();
+  } else {
+    combo=1;
+    const tname=COLORS[target]?COLORS[target].name:target;
+    setHint('Получился '+COLORS[result].name+' — нужен '+tname+'. Комбо сброшено');
+    updateHUD();
+  }
+}
+
+function spawnParticles(x,y,color){
+  for(let i=0;i<14;i++){
+    const a=(Math.PI*2/14)*i+Math.random()*0.2;
+    const s=2.5+Math.random()*3;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,color});
+  }
+}
+function updateParticles(){
+  particles=particles.filter(p=>p.life>0);
+  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.12;p.life-=0.04;});
+}
+
+function endGame(){
+  alive=false;clearInterval(timerInterval);
+  document.getElementById('ov-body').textContent='Итог: '+Math.round(score)+' очков';
+  document.getElementById('overlay').style.display='block';
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  EDGES.forEach(([a,b])=>{
+    ctx.beginPath();ctx.moveTo(nodes[a].x,nodes[a].y);ctx.lineTo(nodes[b].x,nodes[b].y);
+    ctx.strokeStyle='rgba(140,140,140,0.18)';ctx.lineWidth=1.5;ctx.stroke();
+  });
+
+  if(selected!==null){
+    EDGES.forEach(([a,b])=>{
+      if(a===selected||b===selected){
+        const o=a===selected?b:a;
+        ctx.beginPath();ctx.moveTo(nodes[selected].x,nodes[selected].y);ctx.lineTo(nodes[o].x,nodes[o].y);
+        ctx.strokeStyle='rgba(140,140,140,0.5)';ctx.lineWidth=2;ctx.stroke();
+      }
+    });
+  }
+
+  nodes.forEach((n,i)=>{
+    const isSel=selected===i;
+    const isNeighbor=selected!==null&&selected!==i&&areNeighbors(selected,i);
+    const mixed=isNeighbor?mixKey(nodes[selected].color,n.color):null;
+    const isTarget=mixed&&mixed===queue[0];
+
+    if(isNeighbor&&mixed){
+      ctx.beginPath();ctx.arc(n.x,n.y,NODE_R+12,0,Math.PI*2);
+      ctx.strokeStyle=isTarget?COLORS[mixed].hex:'rgba(180,180,180,0.4)';
+      ctx.lineWidth=isTarget?3:1.5;ctx.setLineDash([4,3]);ctx.stroke();ctx.setLineDash([]);
+    }
+
+    if(rerollMode){
+      ctx.beginPath();ctx.arc(n.x,n.y,NODE_R+14,0,Math.PI*2);
+      ctx.strokeStyle='#EF9F27';ctx.lineWidth=2;ctx.setLineDash([3,3]);ctx.stroke();ctx.setLineDash([]);
+    }
+
+    ctx.beginPath();ctx.arc(n.x,n.y,NODE_R+(isSel?5:0),0,Math.PI*2);
+    ctx.fillStyle=COLORS[n.color].hex;ctx.fill();
+    ctx.lineWidth=isSel?3:isNeighbor?2:1;
+    ctx.strokeStyle=isSel?'rgba(0,0,0,0.5)':isNeighbor?'rgba(0,0,0,0.25)':'rgba(0,0,0,0.12)';
+    ctx.stroke();
+
+    ctx.fillStyle='rgba(0,0,0,0.5)';ctx.font='10px var(--font-sans)';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(COLORS[n.color].name,n.x,n.y);
+  });
+
+  particles.forEach(p=>{
+    ctx.beginPath();ctx.arc(p.x,p.y,4*p.life,0,Math.PI*2);
+    const alpha=Math.round(p.life*220).toString(16).padStart(2,'0');
+    ctx.fillStyle=p.color+alpha;ctx.fill();
+  });
+}
+
+canvas.addEventListener('click',e=>{
+  if(!alive)return;
+  const rect=canvas.getBoundingClientRect();
+  const sx=W/rect.width,sy=H/rect.height;
+  const mx=(e.clientX-rect.left)*sx,my=(e.clientY-rect.top)*sy;
+  const hit=nodes.findIndex(n=>Math.hypot(mx-n.x,my-n.y)<NODE_R+10);
+
+  if(rerollMode){
+    if(hit!==-1){
+      const cur=nodes[hit].color;
+      const target=queue[0];
+      const pool=BASE.filter(c=>c!==target);
+      nodes[hit].color=rnd(pool.length?pool:BASE);
+      timeLeft=Math.max(0,timeLeft-3);
+      setHint('Сменён '+COLORS[cur].name+' → '+COLORS[nodes[hit].color].name+' (−3с)');
+      updateHUD();
+    }
+    rerollMode=false;selected=null;
+    setStatus('Выбери узел');draw();return;
+  }
+
+  if(hit===-1){selected=null;setHint('');draw();return;}
+  if(selected===null){
+    selected=hit;
+    setStatus('Теперь кликни соседний узел чтобы смешать');
+    draw();return;
+  }
+  if(hit===selected){selected=null;setHint('');draw();return;}
+  if(areNeighbors(selected,hit)){
+    tryMix(nodes[selected],nodes[hit]);
+    selected=null;setStatus('Выбери следующий узел');draw();
+  } else {
+    setHint('Не соседи — выбери другой');draw();
+  }
+});
+
+document.getElementById('btn-reroll').addEventListener('click',()=>{
+  if(!alive)return;
+  rerollMode=true;selected=null;
+  setStatus('Кликни на узел чтобы сменить цвет (−3с)');
+  setHint('');draw();
+});
+document.getElementById('btn-deselect').addEventListener('click',()=>{
+  selected=null;rerollMode=false;setHint('');draw();
+});
+document.getElementById('btn-restart').addEventListener('click',initGame);
+document.getElementById('btn-ov-restart').addEventListener('click',initGame);
+canvas.style.maxWidth='100%';canvas.style.height='auto';
+initGame();
+</script>
