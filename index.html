@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mixing</title>
+</head>
+<body>
+  <div id="app">
+
+    <div id="hud">
+      <div id="score-block">
+        <div id="score-label">очки</div>
+        <div id="score-val">0</div>
+      </div>
+      <div id="combo-block">
+        <div id="combo-label">комбо</div>
+        <div id="combo-val">x1</div>
+      </div>
+      <div id="timer-wrap"><div id="timer-bar"></div></div>
+      <div id="time-num">30</div>
+    </div>
+
+    <div id="queue-row">
+      <span id="queue-label">Очередь:</span>
+      <div id="queue-balls"></div>
+    </div>
+
+    <div id="actions">
+      <div id="hint"></div>
+      <button id="btn-reroll">Сменить цвет узла −3с</button>
+    </div>
+
+    <canvas id="c" width="560" height="360"></canvas>
+    <div id="status"></div>
+
+    <div id="btn-row">
+      <button id="btn-deselect">Отменить выбор</button>
+      <button id="btn-restart">Новая игра</button>
+    </div>
+
+    <div id="overlay">
+      <h2 id="ov-title">Игра окончена</h2>
+      <p id="ov-body"></p>
+      <button id="btn-ov-restart">Играть снова</button>
+    </div>
+
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
