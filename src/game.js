@@ -16,6 +16,7 @@ function makeNode(pos, i) {
     flashColor: null,
     spawnLife: 0,
     draining:  false,
+    arriving:  false,
   };
 }
 
@@ -75,10 +76,12 @@ export function tryMix(nA, nB) {
   }
 
   nA.draining = true;
+  nB.arriving = true;
   const blobColor = COLORS[nA.color].hex;
 
   spawnBlob(nA, nB, blobColor, () => {
     nA.draining = false;
+    nB.arriving = false;
 
     // nB получает смешанный цвет + вспышка
     nB.color      = result;

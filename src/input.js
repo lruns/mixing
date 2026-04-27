@@ -40,8 +40,8 @@ canvas.addEventListener('click', e => {
   }
 
   if (state.selected === null) {
-    // Нельзя выбрать draining-узел как источник
-    if (state.nodes[hit].draining) return;
+    // Нельзя выбрать узел занятый анимацией
+    if (state.nodes[hit].draining || state.nodes[hit].arriving) return;
     state.selected = hit;
     setStatus('Теперь кликни соседний узел чтобы смешать');
     return;
@@ -57,7 +57,7 @@ canvas.addEventListener('click', e => {
     const nA = state.nodes[state.selected];
     const nB = state.nodes[hit];
     // Блокировать если кто-то ещё в анимации
-    if (nA.draining || nB.draining) {
+    if (nA.draining || nB.draining || nA.arriving || nB.arriving) {
       setHint('Подожди — анимация не закончилась');
       return;
     }
