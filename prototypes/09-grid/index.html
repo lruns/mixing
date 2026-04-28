@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=500, initial-scale=1">
+<title>09 · Grid</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; height: 100vh; font-family: monospace; overflow: hidden; }
+  #top { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+  #goal-label { color: #888; font-size: 12px; letter-spacing: 1px; }
+  #goal-swatch { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #fff; transition: background .3s; }
+  canvas { display: block; cursor: pointer; }
+  #info { display: flex; gap: 18px; margin-top: 8px; }
+  #score { color: #aaa; font-size: 13px; }
+  #junk { color: #666; font-size: 12px; }
+  #overlay { position: fixed; inset: 0; background: rgba(10,10,20,0.92);
+             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #overlay h2 { color: #fff; font-size: 24px; letter-spacing: 2px; }
+  #overlay .sub { color: #aaa; font-size: 13px; max-width: 320px; text-align: center; line-height: 1.5; }
+  #overlay button { margin-top: 12px; padding: 10px 28px; background: #fff; color: #1a1a2e;
+                    border: none; font-family: monospace; font-size: 15px; cursor: pointer; border-radius: 4px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="goal-label">ЦЕЛЬ</div>
+  <div id="goal-swatch"></div>
+</div>
+<canvas id="c" width="500" height="460"></canvas>
+<div id="info">
+  <div id="score">очки: 0</div>
+  <div id="junk">мусора: 0</div>
+</div>
+<div id="overlay">
+  <h2>GRID</h2>
+  <div class="sub">
+    выбери клетку → кликни соседнюю → смешай<br>
+    результат остаётся, соседняя — случайный базовый<br>
+    вторичные цвета (оранж/зелень/фиолет) — мусор<br>
+    попади в цель → клетка сбрасывается → новая цель
+  </div>
+  <button id="startBtn">СТАРТ</button>
+</div>
+
+<script>
+// ── Audio ──────────────────────────────────────────────────────────────────
+let _actx;
+function actx(){return _actx||(_actx=new(window.AudioContext||window.webkitAudioContext)());}
+function tone(f,type,d,v){const c=actx(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,c.currentTime);g.gain.exponentialRampToValueAtTime(0.0001,c.currentTime+d);o.start();o.stop(c.currentTime+d);}
+function sndSelect(){ tone(800,'sine',0.06,0.07); }
+function sndMix()   { tone(600,'sine',0.09,0.09);setTimeout(()=>tone(780,'sine',0.1,0.08),55); }
+function sndGoal()  { [523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone(f,'sine',0.22,0.12),i*80)); }
+function sndError() { tone(180,'sawtooth',0.1,0.06); }
+function sndJunk()  { tone(250,'triangle',0.08,0.05); }
+
+// ── Data ───────────────────────────────────────────────────────────────────
+const BASE=[{name:'red',rgb:[220,50,50]},{name:'yellow',rgb:[240,200,40]},{name:'blue',rgb:[50,80,220]}];
+const MIX={'red+yellow':'orange','yellow+red':'orange','red+blue':'purple','blue+red':'purple','blue+yellow':'green','yellow+blue':'green'};
+const NAMED={orange:[230,130,30],purple:[140,50,180],green:[60,160,60],red:[220,50,50],yellow:[240,200,40],blue:[50,80,220]};
+const BASE_NAMES=new Set(['red','yellow','blue']);
+const COLS=5, ROWS=4, W=500, H=460;
+const CELL=W/COLS;  // 100px per cell
+
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+
+// ── State ──────────────────────────────────────────────────────────────────
+let grid=[], selected=null, goal=null, score=0, particles=[];
+
+function rndBase(){return{...BASE[Math.floor(Math.random()*BASE.length)]};}
+
+function isJunk(name){return!BASE_NAMES.has(name);}
+
+function pickGoal(){
+  const keys=Object.keys(MIX),name=MIX[keys[Math.floor(Math.random()*keys.length)]];
+  goal={name,rgb:NAMED[name]};
+  document.getElementById('goal-swatch').style.background=`rgb(${goal.rgb})`;
+}
+
+function startGame(){
+  grid=[];
+  for(let r=0;r<ROWS;r++){grid.push([]);for(let c=0;c<COLS;c++) grid[r].push({...rndBase(),flash:0,scale:1});}
+  selected=null;score=0;particles=[];
+  pickGoal();
+  document.getElementById('score').textContent='очки: 0';
+  document.getElementById('junk').textContent='мусора: 0';
+  document.getElementById('overlay').classList.add('hidden');
+}
+document.getElementById('startBtn').onclick=startGame;
+
+function cellCenter(r,c){
+  return[c*CELL+CELL/2, r*(H/ROWS)+(H/ROWS)/2];
+}
+
+function getCellAt(mx,my){
+  const c=Math.floor(mx/CELL), r=Math.floor(my/(H/ROWS));
+  if(c<0||c>=COLS||r<0||r>=ROWS)return null;
+  return[r,c];
+}
+
+function areAdj([r1,c1],[r2,c2]){
+  return(Math.abs(r1-r2)+Math.abs(c1-c2))===1;
+}
+
+function countJunk(){
+  let n=0;
+  for(const row of grid)for(const cell of row)if(isJunk(cell.name))n++;
+  return n;
+}
+
+function spawnP(x,y,rgb,n){
+  for(let i=0;i<n;i++){const a=Math.random()*Math.PI*2,s=2+Math.random()*5;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,rgb,size:4+Math.random()*7});}
+}
+
+canvas.addEventListener('click',e=>{
+  if(!goal)return;
+  const rect=canvas.getBoundingClientRect();
+  const mx=(e.clientX-rect.left)*(W/rect.width),my=(e.clientY-rect.top)*(H/rect.height);
+  const cell=getCellAt(mx,my);
+  if(!cell)return;
+  const[r,c]=cell;
+
+  if(!selected){selected=[r,c];sndSelect();return;}
+  const[sr,sc]=selected;
+  if(sr===r&&sc===c){selected=null;return;}
+
+  if(!areAdj(selected,cell)){sndError();selected=null;return;}
+
+  const a=grid[sr][sc], b=grid[r][c];
+  const key=a.name+'+'+b.name;
+  const mixed=MIX[key];
+
+  if(mixed){
+    const[ax,ay]=cellCenter(sr,sc);
+    grid[sr][sc]={name:mixed,rgb:[...NAMED[mixed]],flash:0.8,scale:1.2};
+    grid[r][c]={...rndBase(),flash:0,scale:0.8};
+    spawnP(ax,ay,NAMED[mixed],16); sndMix();
+
+    if(mixed===goal.name){
+      score++;document.getElementById('score').textContent='очки: '+score;
+      spawnP(ax,ay,goal.rgb,30); sndGoal();
+      // reset that cell to base
+      setTimeout(()=>{
+        if(grid[sr]&&grid[sr][sc]){grid[sr][sc]={...rndBase(),flash:0,scale:1};}
+        pickGoal();
+        document.getElementById('junk').textContent='мусора: '+countJunk();
+      },350);
+    } else {
+      // secondary color: junk. Subtle sad sound
+      sndJunk();
+    }
+    document.getElementById('junk').textContent='мусора: '+countJunk();
+  } else {
+    spawnP(...cellCenter(sr,sc),[160,160,160],6); sndError();
+  }
+  selected=null;
+});
+
+// ── Render ─────────────────────────────────────────────────────────────────
+const CH=H/ROWS;
+
+function drawGrid(dt){
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      const cell=grid[r][c];
+      if(!cell)continue;
+      cell.flash=Math.max(0,cell.flash-dt*2.5);
+      cell.scale+=(1-cell.scale)*0.18;
+      const[cx,cy]=cellCenter(r,c);
+      const isSel=selected&&selected[0]===r&&selected[1]===c;
+      const isNbr=selected&&areAdj(selected,[r,c]);
+      const junk=isJunk(cell.name);
+      const s=cell.scale;
+      const hw=(CELL/2-3)*s, hh=(CH/2-3)*s;
+
+      ctx.save();ctx.translate(cx,cy);
+      // flash overlay
+      if(cell.flash>0){ctx.shadowColor='#fff';ctx.shadowBlur=18*cell.flash;}
+      if(isSel){ctx.shadowColor=`rgb(${cell.rgb})`;ctx.shadowBlur=22;}
+
+      // rounded rect
+      ctx.beginPath();ctx.roundRect(-hw,-hh,hw*2,hh*2,8*s);
+      ctx.fillStyle=`rgb(${cell.rgb})`;
+      ctx.globalAlpha=junk?0.6:1;
+      ctx.fill();ctx.globalAlpha=1;ctx.shadowBlur=0;
+
+      // border
+      ctx.strokeStyle=isSel?'#fff':(isNbr?'rgba(255,255,255,0.5)':(junk?'rgba(255,255,255,0.1)':'rgba(255,255,255,0.2)'));
+      ctx.lineWidth=isSel?2.5:(isNbr?2:1);ctx.stroke();
+
+      // junk indicator: small X
+      if(junk){
+        ctx.strokeStyle='rgba(255,255,255,0.25)';ctx.lineWidth=1.5;
+        const x2=hw*0.5;
+        ctx.beginPath();ctx.moveTo(-x2,-x2);ctx.lineTo(x2,x2);ctx.stroke();
+        ctx.beginPath();ctx.moveTo(x2,-x2);ctx.lineTo(-x2,x2);ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+  // grid lines
+  ctx.strokeStyle='rgba(255,255,255,0.05)';ctx.lineWidth=1;
+  for(let r=1;r<ROWS;r++){ctx.beginPath();ctx.moveTo(0,r*CH);ctx.lineTo(W,r*CH);ctx.stroke();}
+  for(let c=1;c<COLS;c++){ctx.beginPath();ctx.moveTo(c*CELL,0);ctx.lineTo(c*CELL,H);ctx.stroke();}
+}
+
+function drawParticles(){
+  for(const p of particles){ctx.globalAlpha=p.life;ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);ctx.fillStyle=`rgb(${p.rgb})`;ctx.fill();}
+  ctx.globalAlpha=1;
+}
+
+let last=0;
+function loop(ts){
+  const dt=Math.min((ts-last)/1000,0.05);last=ts;
+  ctx.clearRect(0,0,W,H);
+  if(!grid.length){requestAnimationFrame(loop);return;}
+  drawGrid(dt);
+  for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.1;p.life-=dt*1.7;}
+  particles=particles.filter(p=>p.life>0);
+  drawParticles();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
