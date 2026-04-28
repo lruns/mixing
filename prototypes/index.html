@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Color Mix · Prototypes</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0f0f1c; color: #fff; font-family: monospace;
+         min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+         padding: 32px 16px 48px; }
+  h1 { font-size: 22px; letter-spacing: 3px; color: #fff; margin-bottom: 4px; }
+  .tagline { color: #555; font-size: 12px; letter-spacing: 1px; margin-bottom: 36px; }
+
+  .grid { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 480px; }
+
+  .card { display: flex; align-items: stretch; background: #16162a; border: 1px solid #2a2a45;
+          border-radius: 10px; overflow: hidden; cursor: pointer;
+          text-decoration: none; color: inherit; transition: border-color .2s, transform .15s; }
+  .card:hover { border-color: #4a4a88; transform: translateY(-1px); }
+  .card:active { transform: translateY(0); }
+
+  .card-num { width: 52px; min-height: 80px; display: flex; align-items: center;
+              justify-content: center; font-size: 22px; font-weight: bold;
+              color: rgba(255,255,255,0.18); background: rgba(255,255,255,0.03);
+              flex-shrink: 0; }
+  .card-body { padding: 14px 16px; flex: 1; }
+  .card-title { font-size: 15px; font-weight: bold; letter-spacing: 1px; margin-bottom: 5px; }
+  .card-action { font-size: 11px; color: #5577cc; margin-bottom: 8px; }
+  .card-loop { font-size: 11px; color: #666; line-height: 1.45; }
+  .card-test { font-size: 10px; color: #444; margin-top: 6px; }
+
+  .card-dots { width: 44px; display: flex; flex-direction: column; align-items: center;
+               justify-content: center; gap: 5px; padding: 10px 8px; flex-shrink: 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; }
+
+  .new-badge { display: inline-block; font-size: 9px; background: #f84;
+               color: #1a1a2e; padding: 1px 5px; border-radius: 3px;
+               vertical-align: middle; margin-left: 6px; letter-spacing: 0.5px; }
+
+  .sep { width: 100%; max-width: 480px; border: none; border-top: 1px solid #1e1e35;
+         margin: 8px 0; }
+
+  footer { margin-top: 40px; color: #333; font-size: 11px; text-align: center; line-height: 1.6; }
+</style>
+</head>
+<body>
+<h1>COLOR MIX</h1>
+<div class="tagline">6 прототипов · играй 30 сек · ответь честно</div>
+
+<div class="grid">
+
+  <a class="card" href="01-tap-mix/index.html">
+    <div class="card-num">01</div>
+    <div class="card-body">
+      <div class="card-title">TAP-MIX <span style="font-size:11px;color:#888">граф</span></div>
+      <div class="card-action">выбери узел → кликни соседний → смешай</div>
+      <div class="card-loop">⟳ смешивание → взрыв частиц → новая цель → повтор</div>
+      <div class="card-test">тест: работает ли ограничение соседства как интересное правило?</div>
+    </div>
+    <div class="card-dots">
+      <div class="dot" style="background:#dc3232"></div>
+      <div class="dot" style="background:#e66a1e"></div>
+      <div class="dot" style="background:#3c8c3c"></div>
+    </div>
+  </a>
+
+  <a class="card" href="02-drag-merge/index.html">
+    <div class="card-num">02</div>
+    <div class="card-body">
+      <div class="card-title">DRAG-MERGE <span style="font-size:11px;color:#888">свободное поле</span></div>
+      <div class="card-action">перетащи один круг на другой</div>
+      <div class="card-loop">⟳ перетащил → слились → новый круг появился → повтор</div>
+      <div class="card-test">тест: лучше ли без ограничений соседства? кайфово ли перетаскивать?</div>
+    </div>
+    <div class="card-dots">
+      <div class="dot" style="background:#dc3232"></div>
+      <div class="dot" style="background:#f0c828"></div>
+      <div class="dot" style="background:#8c32b4"></div>
+    </div>
+  </a>
+
+  <a class="card" href="03-pour/index.html">
+    <div class="card-num">03</div>
+    <div class="card-body">
+      <div class="card-title">POUR <span style="font-size:11px;color:#888">колбы</span></div>
+      <div class="card-action">выбери колбу → кликни другую → перелей верхний слой</div>
+      <div class="card-loop">⟳ перелил → слои смешались → цвет изменился → повтор</div>
+      <div class="card-test">тест: добавляют ли слои глубину или только путают?</div>
+    </div>
+    <div class="card-dots">
+      <div class="dot" style="background:#3250dc"></div>
+      <div class="dot" style="background:#f0c828"></div>
+      <div class="dot" style="background:#3c8c3c"></div>
+    </div>
+  </a>
+
+  <a class="card" href="04-drop-catch/index.html">
+    <div class="card-num">04</div>
+    <div class="card-body">
+      <div class="card-title">DROP-CATCH <span style="font-size:11px;color:#888">падающие</span></div>
+      <div class="card-action">кликни колонку → поймай падающий шар → соседи смешиваются</div>
+      <div class="card-loop">⟳ падает → поймал → авто-смешивание → score → скорость растёт</div>
+      <div class="card-test">тест: добавляет ли тайм-прессинг азарт или только стресс?</div>
+    </div>
+    <div class="card-dots">
+      <div class="dot" style="background:#dc3232"></div>
+      <div class="dot" style="background:#3c8c3c"></div>
+      <div class="dot" style="background:#8c32b4"></div>
+    </div>
+  </a>
+
+  <a class="card" href="05-absorb/index.html">
+    <div class="card-num">05</div>
+    <div class="card-body">
+      <div class="card-title">ABSORB <span style="font-size:11px;color:#888">поглощение</span></div>
+      <div class="card-action">кликни соседа активного узла → он поглощает его цвет</div>
+      <div class="card-loop">⟳ поглотил → узел смешался → сосед обновился → повтор</div>
+      <div class="card-test">тест: лучше ли один активный узел вместо двух кликов?</div>
+    </div>
+    <div class="card-dots">
+      <div class="dot" style="background:#f0c828"></div>
+      <div class="dot" style="background:#3250dc"></div>
+      <div class="dot" style="background:#e66a1e"></div>
+    </div>
+  </a>
+
+  <hr class="sep">
+
+  <a class="card" href="06-sequence/index.html">
+    <div class="card-num">06</div>
+    <div class="card-body">
+      <div class="card-title">SEQUENCE <span class="new-badge">NEW</span></div>
+      <div class="card-action">выбери 3 цвета в нужном порядке → нажми СМЕШАТЬ</div>
+      <div class="card-loop">⟳ выбрал порядок → увидел каскад → угадал/не угадал → повтор</div>
+      <div class="card-test">тест: интересно ли ПЛАНИРОВАТЬ порядок, а не реагировать?</div>
+    </div>
+    <div class="card-dots">
+      <div class="dot" style="background:#dc3232"></div>
+      <div class="dot" style="background:#f0c828"></div>
+      <div class="dot" style="background:#3250dc"></div>
+    </div>
+  </a>
+
+</div>
+
+<footer>
+  играй каждый 30 секунд<br>
+  после каждого ответь себе: <em>хочу ли я продолжить?</em><br>
+  если нет — отбраковываем
+</footer>
+
+</body>
+</html>

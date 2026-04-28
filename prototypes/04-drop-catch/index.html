@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=500, initial-scale=1">
+<title>04 · Drop-Catch</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; height: 100vh; font-family: monospace; overflow: hidden; }
+  #top { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+  #goal-label { color: #888; font-size: 12px; letter-spacing: 1px; }
+  #goal-swatch { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #fff; transition: background .3s; }
+  #info { display: flex; gap: 16px; align-items: center; }
+  #score { color: #aaa; font-size: 13px; }
+  #speed-badge { color: #ffa; font-size: 12px; letter-spacing: 1px; }
+  canvas { display: block; cursor: pointer; }
+  #overlay { position: fixed; inset: 0; background: rgba(10,10,20,0.92);
+             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #overlay h2 { color: #fff; font-size: 26px; letter-spacing: 2px; }
+  #overlay .sub { color: #aaa; font-size: 14px; }
+  #overlay .big { color: #fff; font-size: 48px; font-weight: bold; }
+  #overlay button { margin-top: 12px; padding: 10px 28px; background: #fff; color: #1a1a2e;
+                    border: none; font-family: monospace; font-size: 15px; cursor: pointer; border-radius: 4px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="goal-label">ЦЕЛЬ</div>
+  <div id="goal-swatch"></div>
+</div>
+<canvas id="c" width="500" height="460"></canvas>
+<div id="info">
+  <div id="score">очки: 0</div>
+  <div id="speed-badge">скорость ×1</div>
+</div>
+<div id="overlay">
+  <h2>DROP-CATCH</h2>
+  <div class="sub">кликни колонку → поймай падающий шар</div>
+  <div class="sub">соседние одинаковые цвета смешиваются</div>
+  <div class="sub">слоты переполнились → game over</div>
+  <button id="startBtn">СТАРТ</button>
+</div>
+
+<script>
+// ── Audio ──────────────────────────────────────────────────────────────────
+let _actx;
+function actx(){return _actx||(_actx=new(window.AudioContext||window.webkitAudioContext)());}
+function tone(freq,type,dur,vol,bend){
+  const c=actx(),o=c.createOscillator(),g=c.createGain();
+  o.connect(g);g.connect(c.destination);
+  o.type=type;
+  if(bend){o.frequency.setValueAtTime(bend,c.currentTime);o.frequency.exponentialRampToValueAtTime(freq,c.currentTime+dur);}
+  else o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,c.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001,c.currentTime+dur);
+  o.start();o.stop(c.currentTime+dur);
+}
+function sndCatch()  { tone(600,'sine',0.09,0.09,900); }
+function sndLand()   { tone(350,'sine',0.08,0.07); }
+function sndMix()    { tone(660,'sine',0.1,0.10);setTimeout(()=>tone(880,'sine',0.12,0.08),55); }
+function sndGoal()   { [523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone(f,'sine',0.22,0.12),i*80)); }
+function sndOver()   { [300,200,150].forEach((f,i)=>setTimeout(()=>tone(f,'sawtooth',0.2,0.09),i*120)); }
+function sndSpeed()  { tone(880,'sine',0.15,0.12); }
+
+// ── Data ───────────────────────────────────────────────────────────────────
+const BASE=[
+  {name:'red',rgb:[220,50,50]},{name:'yellow',rgb:[240,200,40]},{name:'blue',rgb:[50,80,220]}
+];
+const MIX={
+  'red+yellow':'orange','yellow+red':'orange',
+  'red+blue':'purple','blue+red':'purple',
+  'blue+yellow':'green','yellow+blue':'green',
+};
+const NAMED={
+  orange:[230,130,30],purple:[140,50,180],green:[60,160,60],
+  red:[220,50,50],yellow:[240,200,40],blue:[50,80,220],
+};
+const SLOT_XS=[125,250,375], SLOT_Y=390, SLOT_R=42, DROP_R=28;
+const BASE_SPEED=130;
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+
+// ── State ──────────────────────────────────────────────────────────────────
+let slots=[null,null,null], falling=[], goal=null, score=0, particles=[], spawnTimer=0, gameOver=false, speedLevel=0, goalStreak=0;
+
+function rndBase(){return{...BASE[Math.floor(Math.random()*BASE.length)]};}
+
+function pickGoal(){
+  const keys=Object.keys(MIX),name=MIX[keys[Math.floor(Math.random()*keys.length)]];
+  goal={name,rgb:NAMED[name]};
+  document.getElementById('goal-swatch').style.background=`rgb(${goal.rgb})`;
+}
+
+function getSpeed(){ return BASE_SPEED*(1+speedLevel*0.35); }
+function getInterval(){ return Math.max(0.9,2.4-speedLevel*0.25); }
+
+function updateSpeedBadge(){
+  document.getElementById('speed-badge').textContent=`скорость ×${(1+speedLevel*0.35).toFixed(1)}`;
+}
+
+function init(){
+  score=0;particles=[];gameOver=false;slots=[null,null,null];
+  falling=[];spawnTimer=0.5;speedLevel=0;goalStreak=0;
+  pickGoal();
+  document.getElementById('score').textContent='очки: 0';
+  document.getElementById('speed-badge').style.color='#ffa';
+  updateSpeedBadge();
+  document.getElementById('overlay').classList.add('hidden');
+  spawnDrop();
+}
+document.getElementById('startBtn').onclick=init;
+
+function spawnDrop(){
+  const x=60+Math.random()*380;
+  falling.push({...rndBase(),x,y:-DROP_R,caught:false,targetCol:null,targetX:0,targetY:0});
+}
+
+function spawnP(x,y,rgb,n){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,s=2+Math.random()*5;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-2,life:1,rgb,size:5+Math.random()*6});
+  }
+}
+
+function tryMix(idx){
+  const nbrs=[];
+  if(idx>0&&slots[idx-1])nbrs.push(idx-1);
+  if(idx<2&&slots[idx+1])nbrs.push(idx+1);
+  for(const ni of nbrs){
+    const key=slots[idx].name+'+'+slots[ni].name;
+    const mixed=MIX[key];
+    if(mixed){
+      const mx=(SLOT_XS[idx]+SLOT_XS[ni])/2;
+      spawnP(mx,SLOT_Y,NAMED[mixed],22); sndMix();
+      slots[idx]={name:mixed,rgb:[...NAMED[mixed]]};
+      slots[ni]=null;
+      if(mixed===goal.name){
+        score++;goalStreak++;
+        document.getElementById('score').textContent='очки: '+score;
+        spawnP(SLOT_XS[idx],SLOT_Y,goal.rgb,36); sndGoal();
+        slots[idx]=null;
+        // speed up every 3 goals
+        if(goalStreak%3===0&&speedLevel<6){
+          speedLevel++; updateSpeedBadge();
+          document.getElementById('speed-badge').style.color='#f84';
+          setTimeout(()=>document.getElementById('speed-badge').style.color='#ffa',600);
+          sndSpeed();
+        }
+        setTimeout(pickGoal,400);
+      }
+      return;
+    }
+  }
+}
+
+canvas.addEventListener('click',e=>{
+  if(gameOver){init();return;}
+  const rect=canvas.getBoundingClientRect();
+  const mx=(e.clientX-rect.left)*(500/rect.width);
+  let col=-1;
+  for(let i=0;i<3;i++)if(Math.abs(mx-SLOT_XS[i])<SLOT_R*1.6){col=i;break;}
+  if(col===-1)return;
+  let best=null,bestD=Infinity;
+  for(const d of falling){
+    if(d.caught)continue;
+    const dist=Math.abs(d.x-SLOT_XS[col]);
+    if(dist<SLOT_R*2.5&&dist<bestD){best=d;bestD=dist;}
+  }
+  if(!best)return;
+  best.caught=true; best.targetX=SLOT_XS[col]; best.targetY=SLOT_Y; best.targetCol=col;
+  sndCatch();
+});
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function drawSlots(){
+  for(let i=0;i<3;i++){
+    const x=SLOT_XS[i];
+    // aim guide
+    ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,SLOT_Y-SLOT_R);
+    ctx.strokeStyle='rgba(255,255,255,0.05)';ctx.lineWidth=1;ctx.stroke();
+    // ring
+    ctx.beginPath();ctx.arc(x,SLOT_Y,SLOT_R,0,Math.PI*2);
+    ctx.strokeStyle='rgba(255,255,255,0.18)';ctx.lineWidth=2;ctx.stroke();
+    if(slots[i]){
+      ctx.beginPath();ctx.arc(x,SLOT_Y,SLOT_R-4,0,Math.PI*2);
+      ctx.fillStyle=`rgb(${slots[i].rgb})`; ctx.fill();
+    }
+  }
+}
+
+function drawFalling(dt){
+  const toRemove=[];
+  const speed=getSpeed();
+  for(let idx=0;idx<falling.length;idx++){
+    const d=falling[idx];
+    if(d.caught){
+      d.x+=(d.targetX-d.x)*0.22;
+      const dy=d.targetY-d.y;
+      d.y+=Math.min(dy*0.2+10,dy);
+      if(Math.abs(d.y-d.targetY)<3&&Math.abs(d.x-d.targetX)<3){
+        if(slots[d.targetCol]!==null){gameOver=true;sndOver();}
+        else{
+          slots[d.targetCol]={name:d.name,rgb:[...d.rgb]};
+          spawnP(d.targetX,d.targetY,d.rgb,10); sndLand();
+          tryMix(d.targetCol);
+        }
+        toRemove.push(idx); continue;
+      }
+    } else {
+      d.y+=speed*dt;
+      if(d.y>470+DROP_R){toRemove.push(idx);continue;}
+    }
+    ctx.beginPath();ctx.arc(d.x,d.y,DROP_R,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${d.rgb})`;
+    ctx.shadowColor=`rgb(${d.rgb})`;ctx.shadowBlur=10;
+    ctx.fill();ctx.shadowBlur=0;
+    ctx.strokeStyle='rgba(255,255,255,0.28)';ctx.lineWidth=1.5;ctx.stroke();
+  }
+  for(let i=toRemove.length-1;i>=0;i--)falling.splice(toRemove[i],1);
+}
+
+function drawParticles(){
+  for(const p of particles){
+    ctx.globalAlpha=p.life;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${p.rgb})`;ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawGameOver(){
+  ctx.fillStyle='rgba(0,0,0,0.75)';ctx.fillRect(90,140,320,130);
+  ctx.fillStyle='#ff5555';ctx.font='bold 28px monospace';ctx.textAlign='center';
+  ctx.fillText('GAME OVER',250,190);
+  ctx.fillStyle='#fff';ctx.font='18px monospace';
+  ctx.fillText('очки: '+score+'  скорость: ×'+(1+speedLevel*0.35).toFixed(1),250,224);
+  ctx.fillStyle='#888';ctx.font='13px monospace';
+  ctx.fillText('кликни для перезапуска',250,254);
+  ctx.textAlign='left';
+}
+
+let last=0;
+function loop(ts){
+  const dt=Math.min((ts-last)/1000,0.05);last=ts;
+  ctx.clearRect(0,0,500,460);
+  if(!goal){requestAnimationFrame(loop);return;}
+  if(!gameOver){
+    spawnTimer-=dt;
+    if(spawnTimer<=0){spawnDrop();spawnTimer=getInterval();}
+  }
+  drawSlots(); drawFalling(dt);
+  for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.15;p.life-=dt*1.8;}
+  particles=particles.filter(p=>p.life>0);
+  drawParticles();
+  if(gameOver)drawGameOver();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=500, initial-scale=1">
+<title>03 · Pour</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; height: 100vh; font-family: monospace; overflow: hidden; }
+  #top { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+  #goal-label { color: #888; font-size: 12px; letter-spacing: 1px; }
+  #goal-swatch { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #fff; transition: background .3s; }
+  #timer { color: #fff; font-size: 22px; font-weight: bold; min-width: 36px; text-align: center; }
+  canvas { display: block; cursor: pointer; }
+  #score { color: #aaa; font-size: 13px; margin-top: 8px; }
+  #overlay { position: fixed; inset: 0; background: rgba(10,10,20,0.92);
+             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #overlay h2 { color: #fff; font-size: 26px; letter-spacing: 2px; }
+  #overlay .sub { color: #aaa; font-size: 14px; }
+  #overlay .big { color: #fff; font-size: 48px; font-weight: bold; }
+  #overlay button { margin-top: 12px; padding: 10px 28px; background: #fff; color: #1a1a2e;
+                    border: none; font-family: monospace; font-size: 15px; cursor: pointer; border-radius: 4px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="goal-label">ЦЕЛЬ</div>
+  <div id="goal-swatch"></div>
+  <div id="timer">30</div>
+</div>
+<canvas id="c" width="500" height="460"></canvas>
+<div id="score">очки: 0</div>
+<div id="overlay">
+  <h2>POUR</h2>
+  <div class="sub">выбери колбу → кликни другую → перелей</div>
+  <div class="sub">одинаковые цвета в соседних слоях сливаются</div>
+  <button id="startBtn">СТАРТ</button>
+</div>
+
+<script>
+// ── Audio ──────────────────────────────────────────────────────────────────
+let _actx;
+function actx(){return _actx||(_actx=new(window.AudioContext||window.webkitAudioContext)());}
+function tone(freq,type,dur,vol,startF){
+  const c=actx(),o=c.createOscillator(),g=c.createGain();
+  o.connect(g);g.connect(c.destination);
+  o.type=type;
+  if(startF){o.frequency.setValueAtTime(startF,c.currentTime);o.frequency.exponentialRampToValueAtTime(freq,c.currentTime+dur);}
+  else o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,c.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001,c.currentTime+dur);
+  o.start();o.stop(c.currentTime+dur);
+}
+function sndSelect(){ tone(800,'sine',0.07,0.07); }
+function sndPour()  { tone(300,'sine',0.18,0.09,600); } // descending pour
+function sndMix()   { tone(660,'sine',0.1,0.10);setTimeout(()=>tone(880,'sine',0.12,0.08),55); }
+function sndGoal()  { [523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone(f,'sine',0.22,0.12),i*80)); }
+function sndError() { tone(180,'sawtooth',0.14,0.07); }
+function sndTick()  { tone(440,'square',0.04,0.04); }
+
+// ── Data ───────────────────────────────────────────────────────────────────
+const BASE=[
+  {name:'red',rgb:[220,50,50]},{name:'yellow',rgb:[240,200,40]},{name:'blue',rgb:[50,80,220]}
+];
+const MIX={
+  'red+yellow':'orange','yellow+red':'orange',
+  'red+blue':'purple','blue+red':'purple',
+  'blue+yellow':'green','yellow+blue':'green',
+};
+const NAMED={
+  orange:[230,130,30],purple:[140,50,180],green:[60,160,60],
+  red:[220,50,50],yellow:[240,200,40],blue:[50,80,220],
+};
+const MAX_LAYERS=4, N=4;
+const CX=[70,190,310,430];
+const FW=80, FH=200, FBY=400;
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+
+// ── State ──────────────────────────────────────────────────────────────────
+let flasks=[], selected=null, goal=null, score=0, particles=[], pourAnims=[], timeLeft=30, running=false, timerInterval;
+
+function rndBase(){return{...BASE[Math.floor(Math.random()*BASE.length)]};}
+
+function pickGoal(){
+  const keys=Object.keys(MIX),name=MIX[keys[Math.floor(Math.random()*keys.length)]];
+  goal={name,rgb:NAMED[name]};
+  document.getElementById('goal-swatch').style.background=`rgb(${goal.rgb})`;
+}
+
+function startGame(){
+  score=0; particles=[]; pourAnims=[]; selected=null; timeLeft=30; running=true;
+  flasks=[];
+  for(let i=0;i<N;i++){
+    const n=1+Math.floor(Math.random()*3);
+    const layers=[];
+    for(let j=0;j<n;j++) layers.push({...rndBase()});
+    flasks.push({layers, flash:0});
+  }
+  pickGoal();
+  document.getElementById('score').textContent='очки: 0';
+  document.getElementById('timer').style.color='#fff';
+  document.getElementById('overlay').classList.add('hidden');
+  clearInterval(timerInterval);
+  timerInterval=setInterval(()=>{
+    timeLeft--;
+    document.getElementById('timer').textContent=timeLeft;
+    if(timeLeft<=5){sndTick();document.getElementById('timer').style.color='#ff5555';}
+    if(timeLeft<=0){clearInterval(timerInterval);running=false;showEnd();}
+  },1000);
+}
+
+function showEnd(){
+  const ov=document.getElementById('overlay');
+  ov.innerHTML=`<h2>ВРЕМЯ!</h2><div class="sub">результат</div>
+    <div class="big">${score}</div><div class="sub">очков за 30 секунд</div>
+    <button onclick="startGame()">ЕЩЁ РАЗ</button>`;
+  ov.classList.remove('hidden');
+}
+document.getElementById('startBtn').onclick=startGame;
+
+function spawnP(x,y,rgb,n){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,s=2+Math.random()*4;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1,life:1,rgb,size:4+Math.random()*5});
+  }
+}
+
+function flaskRect(i){
+  return{left:CX[i]-FW/2,right:CX[i]+FW/2,bottom:FBY,top:FBY-FH};
+}
+
+function getFlaskAt(mx,my){
+  for(let i=0;i<N;i++){
+    const r=flaskRect(i);
+    if(mx>=r.left&&mx<=r.right&&my>=r.top-24&&my<=r.bottom+10)return i;
+  }
+  return -1;
+}
+
+function topOf(f){ return f.layers.length>0?f.layers[f.layers.length-1]:null; }
+
+function checkGoal(){
+  for(let i=0;i<N;i++){
+    for(const layer of flasks[i].layers){
+      if(layer.name===goal.name){
+        score++;
+        document.getElementById('score').textContent='очки: '+score;
+        spawnP(CX[i],FBY-80,goal.rgb,32); sndGoal();
+        flasks[i].flash=0.8;
+        setTimeout(()=>{pickGoal();},600);
+        return;
+      }
+    }
+  }
+}
+
+function tryPour(from,to){
+  if(from===to)return false;
+  if(flasks[to].layers.length>=MAX_LAYERS)return false;
+  const top=topOf(flasks[from]);
+  if(!top)return false;
+  const destTop=topOf(flasks[to]);
+  let resultName=top.name;
+  if(destTop){
+    const mixed=MIX[top.name+'+'+destTop.name];
+    if(mixed) resultName=mixed;
+  }
+  // start anim
+  pourAnims.push({from,to,color:NAMED[resultName],t:0,done:false});
+  sndPour();
+  flasks[from].layers.pop();
+  if(destTop&&MIX[top.name+'+'+destTop.name]) flasks[to].layers.pop();
+  flasks[to].layers.push({name:resultName,rgb:[...NAMED[resultName]]});
+  if(resultName!==top.name) sndMix();
+  setTimeout(checkGoal,200);
+  return true;
+}
+
+canvas.addEventListener('click',e=>{
+  if(!running)return;
+  if(pourAnims.some(a=>!a.done))return;
+  const rect=canvas.getBoundingClientRect();
+  const mx=(e.clientX-rect.left)*(500/rect.width);
+  const my=(e.clientY-rect.top)*(460/rect.height);
+  const hit=getFlaskAt(mx,my);
+  if(hit===-1){selected=null;return;}
+  if(selected===null){
+    if(flasks[hit].layers.length>0){selected=hit;sndSelect();}
+    return;
+  }
+  if(!tryPour(selected,hit)){spawnP(CX[hit],FBY-40,[180,180,180],6);sndError();}
+  selected=null;
+});
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function drawFlask(i,hi){
+  const r=flaskRect(i), f=flasks[i];
+  const layerH=(FH-8)/MAX_LAYERS;
+  // flash on goal
+  if(f.flash>0){
+    ctx.fillStyle=`rgba(255,255,200,${f.flash*0.18})`;
+    ctx.fillRect(r.left-4,r.top-4,FW+8,FH+8);
+  }
+  // layers
+  for(let j=0;j<f.layers.length;j++){
+    const ly=r.bottom-(j+1)*layerH;
+    ctx.fillStyle=`rgb(${f.layers[j].rgb})`;
+    ctx.globalAlpha=0.88;
+    ctx.fillRect(r.left+2,ly,FW-4,layerH-1);
+    ctx.globalAlpha=1;
+  }
+  // outline
+  ctx.strokeStyle=hi?'#fff':'rgba(255,255,255,0.3)';
+  ctx.lineWidth=hi?3:1.8;
+  ctx.beginPath();
+  ctx.moveTo(r.left,r.top);ctx.lineTo(r.left,r.bottom);
+  ctx.lineTo(r.right,r.bottom);ctx.lineTo(r.right,r.top);
+  ctx.stroke();
+  // selected bracket
+  if(hi){
+    ctx.strokeStyle='rgba(255,255,255,0.5)';
+    ctx.lineWidth=1.5;
+    ctx.strokeRect(r.left-6,r.top-6,FW+12,FH+12);
+  }
+  // capacity dots
+  for(let j=0;j<MAX_LAYERS;j++){
+    const filled=j<f.layers.length;
+    ctx.beginPath();ctx.arc(r.right+8,r.bottom-layerH*(j+0.5),3,0,Math.PI*2);
+    ctx.fillStyle=filled?'rgba(255,255,255,0.5)':'rgba(255,255,255,0.12)';
+    ctx.fill();
+  }
+}
+
+function drawParticles(){
+  for(const p of particles){
+    ctx.globalAlpha=p.life;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${p.rgb})`;ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawPourAnims(dt){
+  for(const a of pourAnims){
+    if(a.done)continue;
+    a.t=Math.min(a.t+dt*2.8,1);
+    const t=a.t;
+    const sx=CX[a.from],sy=FBY-90;
+    const tx=CX[a.to],ty=FBY-50;
+    // arc trajectory
+    const px=sx+(tx-sx)*t, py=sy+(ty-sy)*t+Math.sin(t*Math.PI)*(-55);
+    // stream: multiple drops along the arc
+    for(let k=0;k<3;k++){
+      const kt=Math.max(0,t-k*0.08);
+      const kx=sx+(tx-sx)*kt, ky=sy+(ty-sy)*kt+Math.sin(kt*Math.PI)*(-55);
+      ctx.beginPath();ctx.arc(kx,ky,7*(1-kt*0.4),0,Math.PI*2);
+      ctx.fillStyle=`rgb(${a.color})`;
+      ctx.globalAlpha=(1-kt)*0.7;
+      ctx.fill();
+    }
+    ctx.globalAlpha=1;
+    if(t>=1)a.done=true;
+  }
+  pourAnims=pourAnims.filter(a=>!a.done||a.t<1.1);
+}
+
+let last=0;
+function loop(ts){
+  const dt=Math.min((ts-last)/1000,0.05);last=ts;
+  ctx.clearRect(0,0,500,460);
+  if(!flasks.length){requestAnimationFrame(loop);return;}
+  for(let i=0;i<N;i++){
+    if(flasks[i])flasks[i].flash=Math.max(0,(flasks[i].flash||0)-dt*1.5);
+  }
+  for(let i=0;i<N;i++) if(flasks[i]) drawFlask(i,selected===i);
+  drawPourAnims(dt);
+  for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.12;p.life-=dt*1.6;}
+  particles=particles.filter(p=>p.life>0);
+  drawParticles();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

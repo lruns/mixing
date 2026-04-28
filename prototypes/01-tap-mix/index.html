@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=500, initial-scale=1">
+<title>01 · Tap-Mix</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; height: 100vh; font-family: monospace; overflow: hidden; }
+  #top { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+  #goal-label { color: #888; font-size: 12px; letter-spacing: 1px; }
+  #goal-swatch { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #fff;
+                 transition: background 0.3s; }
+  #timer { color: #fff; font-size: 22px; font-weight: bold; min-width: 36px; text-align: center; }
+  canvas { display: block; cursor: pointer; }
+  #score { color: #aaa; font-size: 13px; margin-top: 8px; }
+  #overlay { position: fixed; inset: 0; background: rgba(10,10,20,0.92);
+             display: flex; flex-direction: column; align-items: center; justify-content: center;
+             gap: 10px; }
+  #overlay h2 { color: #fff; font-size: 26px; letter-spacing: 2px; }
+  #overlay .sub { color: #aaa; font-size: 14px; }
+  #overlay .big { color: #fff; font-size: 48px; font-weight: bold; }
+  #overlay button { margin-top: 12px; padding: 10px 28px; background: #fff; color: #1a1a2e;
+                    border: none; font-family: monospace; font-size: 15px; cursor: pointer;
+                    border-radius: 4px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="goal-label">ЦЕЛЬ</div>
+  <div id="goal-swatch"></div>
+  <div id="timer">30</div>
+</div>
+<canvas id="c" width="500" height="460"></canvas>
+<div id="score">очки: 0</div>
+<div id="overlay">
+  <h2>TAP-MIX</h2>
+  <div class="sub">выбери узел → кликни соседний → смешай</div>
+  <div class="sub">за 30 секунд набери очков</div>
+  <button id="startBtn">СТАРТ</button>
+</div>
+
+<script>
+// ── Audio ──────────────────────────────────────────────────────────────────
+let _actx;
+function actx() { return _actx || (_actx = new (window.AudioContext||window.webkitAudioContext)()); }
+
+function playTone(freq, type, duration, volume) {
+  const c = actx(), o = c.createOscillator(), g = c.createGain();
+  o.connect(g); g.connect(c.destination);
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(volume, c.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + duration);
+  o.start(); o.stop(c.currentTime + duration);
+}
+
+function sndSelect()  { playTone(900, 'sine', 0.06, 0.08); }
+function sndDeselect(){ playTone(500, 'sine', 0.06, 0.05); }
+function sndMix()     { playTone(660, 'sine', 0.12, 0.10); setTimeout(()=>playTone(880,'sine',0.12,0.08),60); }
+function sndError()   { playTone(180, 'sawtooth', 0.14, 0.07); }
+function sndGoal() {
+  [523,659,784,1047].forEach((f,i)=>setTimeout(()=>playTone(f,'sine',0.22,0.12),i*80));
+}
+function sndTick()    { playTone(440, 'square', 0.04, 0.04); }
+
+// ── Data ───────────────────────────────────────────────────────────────────
+const BASE = [
+  {name:'red',    rgb:[220,50,50]  },
+  {name:'yellow', rgb:[240,200,40] },
+  {name:'blue',   rgb:[50,80,220]  },
+];
+const MIX = {
+  'red+yellow':'orange','yellow+red':'orange',
+  'red+blue':'purple',  'blue+red':'purple',
+  'blue+yellow':'green','yellow+blue':'green',
+};
+const NAMED = {
+  orange:[230,130,30], purple:[140,50,180], green:[60,160,60],
+  red:[220,50,50], yellow:[240,200,40], blue:[50,80,220],
+};
+
+const POSITIONS = [[250,70],[120,170],[380,170],[120,320],[380,320],[250,420]];
+const EDGES     = [[0,1],[0,2],[1,2],[1,3],[2,4],[3,4],[3,5],[4,5]];
+const R = 38;
+
+// ── State ──────────────────────────────────────────────────────────────────
+let nodes = [], selected = null, goal = null, score = 0, particles = [], timeLeft = 30, running = false, timerInterval;
+
+function randomBase() { return {...BASE[Math.floor(Math.random()*BASE.length)]}; }
+
+function pickGoal() {
+  const keys = Object.keys(MIX);
+  const name = MIX[keys[Math.floor(Math.random()*keys.length)]];
+  goal = {name, rgb: NAMED[name]};
+  document.getElementById('goal-swatch').style.background = `rgb(${goal.rgb})`;
+}
+
+function startGame() {
+  score = 0; particles = []; selected = null; timeLeft = 30; running = true;
+  nodes = POSITIONS.map(()=>randomBase());
+  pickGoal();
+  document.getElementById('score').textContent = 'очки: 0';
+  document.getElementById('timer').style.color = '#fff';
+  document.getElementById('overlay').classList.add('hidden');
+  clearInterval(timerInterval);
+  timerInterval = setInterval(()=>{
+    timeLeft--;
+    document.getElementById('timer').textContent = timeLeft;
+    if (timeLeft <= 5) {
+      sndTick();
+      document.getElementById('timer').style.color = '#ff5555';
+    }
+    if (timeLeft <= 0) {
+      clearInterval(timerInterval);
+      running = false;
+      showEnd();
+    }
+  }, 1000);
+}
+
+function showEnd() {
+  const ov = document.getElementById('overlay');
+  ov.innerHTML = `
+    <h2>ВРЕМЯ!</h2>
+    <div class="sub">результат</div>
+    <div class="big">${score}</div>
+    <div class="sub">очков за 30 секунд</div>
+    <button onclick="startGame()">ЕЩЁ РАЗ</button>`;
+  ov.classList.remove('hidden');
+}
+
+document.getElementById('startBtn').onclick = startGame;
+
+// ── Canvas ─────────────────────────────────────────────────────────────────
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+
+// ── Logic ──────────────────────────────────────────────────────────────────
+function areAdjacent(a,b) { return EDGES.some(([x,y])=>(x===a&&y===b)||(x===b&&y===a)); }
+
+function spawnParticles(x,y,rgb,n) {
+  for (let i=0;i<n;i++) {
+    const a=Math.random()*Math.PI*2, s=2+Math.random()*5;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,rgb,size:4+Math.random()*6});
+  }
+}
+
+canvas.addEventListener('click', e => {
+  if (!running) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx=(e.clientX-rect.left)*(500/rect.width);
+  const my=(e.clientY-rect.top)*(460/rect.height);
+  let hit=-1;
+  for (let i=0;i<POSITIONS.length;i++) {
+    const [px,py]=POSITIONS[i], dx=mx-px, dy=my-py;
+    if (dx*dx+dy*dy<R*R){hit=i;break;}
+  }
+  if (hit===-1){ if(selected!==null){selected=null;sndDeselect();} return; }
+  if (selected===null){ selected=hit; sndSelect(); return; }
+  if (selected===hit){ selected=null; sndDeselect(); return; }
+
+  if (areAdjacent(selected,hit)) {
+    const key=nodes[selected].name+'+'+nodes[hit].name;
+    const mixed=MIX[key];
+    if (mixed) {
+      const [sx,sy]=POSITIONS[selected];
+      nodes[selected]={name:mixed,rgb:[...NAMED[mixed]]};
+      nodes[hit]=randomBase();
+      spawnParticles(sx,sy,NAMED[mixed],20);
+      sndMix();
+      if (mixed===goal.name) {
+        score++; document.getElementById('score').textContent='очки: '+score;
+        spawnParticles(sx,sy,goal.rgb,32); sndGoal();
+        setTimeout(pickGoal,350);
+      }
+    } else { spawnParticles(...POSITIONS[hit],[180,180,180],6); sndError(); }
+  } else { sndError(); }
+  selected=null;
+});
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function drawEdges() {
+  ctx.lineWidth=3;
+  for (const [a,b] of EDGES) {
+    const [ax,ay]=POSITIONS[a],[bx,by]=POSITIONS[b];
+    const hi = selected!==null && (selected===a||selected===b) && areAdjacent(a,b)
+               && (a===selected||b===selected);
+    ctx.strokeStyle = hi ? 'rgba(255,255,200,0.55)' : 'rgba(255,255,255,0.13)';
+    ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke();
+  }
+}
+
+let pulse=0;
+function drawNodes(dt) {
+  pulse += dt*3;
+  for (let i=0;i<POSITIONS.length;i++) {
+    const [x,y]=POSITIONS[i], n=nodes[i], sel=selected===i;
+    if (sel){ ctx.shadowColor=`rgb(${n.rgb})`; ctx.shadowBlur=26; }
+    ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${n.rgb})`; ctx.fill(); ctx.shadowBlur=0;
+    ctx.strokeStyle=sel?'#fff':'rgba(255,255,255,0.25)';
+    ctx.lineWidth=sel?3:1.5; ctx.stroke();
+    if (sel) {
+      const pf=(Math.sin(pulse)+1)/2;
+      ctx.beginPath(); ctx.arc(x,y,R+9+pf*4,0,Math.PI*2);
+      ctx.strokeStyle=`rgba(255,255,255,${0.25+pf*0.2})`; ctx.lineWidth=2; ctx.stroke();
+    }
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha=p.life;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${p.rgb})`; ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+let last=0;
+function loop(ts) {
+  const dt=Math.min((ts-last)/1000,0.05); last=ts;
+  ctx.clearRect(0,0,500,460);
+  if (nodes.length) { drawEdges(); drawNodes(dt); }
+  for (const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.15;p.life-=dt*1.8;}
+  particles=particles.filter(p=>p.life>0);
+  drawParticles();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

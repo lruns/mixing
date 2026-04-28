@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=500, initial-scale=1">
+<title>06 · Sequence</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; height: 100vh; font-family: monospace; overflow: hidden;
+         user-select: none; }
+  #top { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+  #goal-label { color: #888; font-size: 12px; letter-spacing: 1px; }
+  #goal-swatch { width: 48px; height: 48px; border-radius: 50%; border: 3px solid #fff;
+                 transition: background .4s; }
+  canvas { display: block; cursor: pointer; }
+  #info { display: flex; gap: 20px; margin-top: 10px; }
+  #score { color: #aaa; font-size: 13px; }
+  #streak { color: #ffa; font-size: 13px; }
+  #overlay { position: fixed; inset: 0; background: rgba(10,10,20,0.92);
+             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #overlay h2 { color: #fff; font-size: 26px; letter-spacing: 2px; }
+  #overlay .sub { color: #aaa; font-size: 14px; max-width: 320px; text-align: center; line-height: 1.5; }
+  #overlay .big { color: #fff; font-size: 48px; font-weight: bold; }
+  #overlay button { margin-top: 12px; padding: 10px 28px; background: #fff; color: #1a1a2e;
+                    border: none; font-family: monospace; font-size: 15px; cursor: pointer; border-radius: 4px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="goal-label">ЦЕЛЬ</div>
+  <div id="goal-swatch"></div>
+</div>
+<canvas id="c" width="500" height="460"></canvas>
+<div id="info">
+  <div id="score">очки: 0</div>
+  <div id="streak"></div>
+</div>
+<div id="overlay">
+  <h2>SEQUENCE</h2>
+  <div class="sub">выбери 3 цвета из палитры → нажми СМЕШАТЬ → результат определяется порядком: (1+2)→temp, temp+3→финал</div>
+  <div class="sub" style="margin-top:6px">угадай правильный порядок чтобы получить цель</div>
+  <button id="startBtn">СТАРТ</button>
+</div>
+
+<script>
+// ── Audio ──────────────────────────────────────────────────────────────────
+let _actx;
+function actx(){return _actx||(_actx=new(window.AudioContext||window.webkitAudioContext)());}
+function tone(freq,type,dur,vol,bend){
+  const c=actx(),o=c.createOscillator(),g=c.createGain();
+  o.connect(g);g.connect(c.destination);
+  o.type=type;
+  if(bend){o.frequency.setValueAtTime(bend,c.currentTime);o.frequency.exponentialRampToValueAtTime(freq,c.currentTime+dur);}
+  else o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,c.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001,c.currentTime+dur);
+  o.start();o.stop(c.currentTime+dur);
+}
+function sndPick()   { tone(700,'sine',0.07,0.08); }
+function sndUnpick() { tone(400,'sine',0.06,0.06); }
+function sndMix1()   { tone(550,'sine',0.12,0.10,800); }
+function sndMix2()   { tone(700,'sine',0.14,0.11,500); }
+function sndGoal()   { [523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone(f,'sine',0.24,0.13),i*90)); }
+function sndWrong()  { [300,250].forEach((f,i)=>setTimeout(()=>tone(f,'sawtooth',0.15,0.08),i*80)); }
+function sndClear()  { tone(500,'sine',0.08,0.06); }
+
+// ── Data ───────────────────────────────────────────────────────────────────
+const BASE=[
+  {name:'red',    rgb:[220,50,50]  },
+  {name:'yellow', rgb:[240,200,40] },
+  {name:'blue',   rgb:[50,80,220]  },
+];
+const MIX={
+  'red+yellow':'orange','yellow+red':'orange',
+  'red+blue':'purple',  'blue+red':'purple',
+  'blue+yellow':'green','yellow+blue':'green',
+};
+const NAMED={
+  orange:[230,130,30],purple:[140,50,180],green:[60,160,60],
+  red:[220,50,50],yellow:[240,200,40],blue:[50,80,220],
+};
+// All valid 2-step sequences that produce a mixed color
+// (c1+c2)→intermediate, (intermediate+c3)→final  OR just (c1+c2) if only 2 needed
+// For simplicity: we always use exactly 2 steps with 3 inputs
+// Some will produce "invalid" intermediates; we pick goals carefully
+
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+const W=500, H=460;
+
+// Layout constants
+const PALETTE_Y=380;
+const PAL_R=36;
+const SLOT_Y=200;
+const SLOT_R=42;
+const SLOT_XS=[120,250,380];
+const MIX_BTN={x:250,y:310,w:120,h:40};
+const CLEAR_BTN={x:380,y:310,w:80,h:40};
+
+// Stage: 'pick' | 'animating' | 'result'
+let queue=[], goal=null, score=0, streak=0, stage='pick', particles=[], mixAnim=null, resultColor=null, resultName=null, flashTimer=0;
+
+function pickGoal(){
+  // Pick a goal that is achievable in exactly 2 steps
+  // Possible: red+yellow=orange; orange doesn't mix with blue in our table
+  // Strategy: goal is always a first-level mix (orange/green/purple)
+  const mixes=['orange','green','purple'];
+  const name=mixes[Math.floor(Math.random()*mixes.length)];
+  goal={name,rgb:NAMED[name]};
+  document.getElementById('goal-swatch').style.background=`rgb(${goal.rgb})`;
+}
+
+function startGame(){
+  score=0;streak=0;particles=[];queue=[];stage='pick';mixAnim=null;
+  resultColor=null;flashTimer=0;
+  pickGoal();
+  document.getElementById('score').textContent='очки: 0';
+  document.getElementById('streak').textContent='';
+  document.getElementById('overlay').classList.add('hidden');
+}
+document.getElementById('startBtn').onclick=startGame;
+
+function spawnP(x,y,rgb,n){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,s=2+Math.random()*5;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1,life:1,rgb,size:5+Math.random()*7});
+  }
+}
+
+// ── Input ──────────────────────────────────────────────────────────────────
+canvas.addEventListener('click',e=>{
+  if(stage==='animating')return;
+  const rect=canvas.getBoundingClientRect();
+  const mx=(e.clientX-rect.left)*(W/rect.width);
+  const my=(e.clientY-rect.top)*(H/rect.height);
+
+  // Clear button
+  if(stage==='result'||stage==='pick'){
+    if(mx>=CLEAR_BTN.x-CLEAR_BTN.w/2&&mx<=CLEAR_BTN.x+CLEAR_BTN.w/2&&
+       my>=CLEAR_BTN.y-CLEAR_BTN.h/2&&my<=CLEAR_BTN.y+CLEAR_BTN.h/2){
+      queue=[];stage='pick';resultColor=null;sndClear();return;
+    }
+  }
+
+  // Mix button
+  if(stage==='pick'&&queue.length===3){
+    if(mx>=MIX_BTN.x-MIX_BTN.w/2&&mx<=MIX_BTN.x+MIX_BTN.w/2&&
+       my>=MIX_BTN.y-MIX_BTN.h/2&&my<=MIX_BTN.y+MIX_BTN.h/2){
+      startMix();return;
+    }
+  }
+
+  // Unqueue slot click
+  if(stage==='pick'){
+    for(let i=0;i<queue.length;i++){
+      const x=SLOT_XS[i],dx=mx-x,dy=my-SLOT_Y;
+      if(dx*dx+dy*dy<SLOT_R*SLOT_R){
+        queue.splice(i,1);sndUnpick();return;
+      }
+    }
+  }
+
+  // Palette click
+  if(stage==='pick'&&queue.length<3){
+    for(let i=0;i<BASE.length;i++){
+      const bx=(W/2)+(i-1)*(PAL_R*2.8);
+      const dx=mx-bx,dy=my-PALETTE_Y;
+      if(dx*dx+dy*dy<PAL_R*PAL_R){
+        queue.push({...BASE[i]});sndPick();return;
+      }
+    }
+  }
+});
+
+function startMix(){
+  if(queue.length<3)return;
+  stage='animating';
+  // step 1: mix slot0 + slot1 → intermediate
+  const k1=queue[0].name+'+'+queue[1].name;
+  const inter=MIX[k1]||null;
+  // step 2: intermediate + slot2 → final
+  let finalName=null;
+  if(inter){
+    const k2=inter+'+'+queue[2].name;
+    finalName=MIX[k2]||inter; // if can't mix further, keep intermediate
+  } else {
+    finalName=null;
+  }
+
+  mixAnim={
+    phase:1, t:0,
+    c1:queue[0], c2:queue[1], c3:queue[2],
+    interName:inter, interRgb:inter?NAMED[inter]:null,
+    finalName, finalRgb:finalName?NAMED[finalName]:null,
+    midX:SLOT_XS[0]+(SLOT_XS[1]-SLOT_XS[0])*0.5, midY:SLOT_Y,
+    done:false
+  };
+  sndMix1();
+}
+
+function finishMix(){
+  const ma=mixAnim;
+  resultName=ma.finalName;
+  resultColor=ma.finalRgb?[...ma.finalRgb]:[180,180,180];
+  stage='result';
+  spawnP(250,SLOT_Y,resultColor,24);
+  if(resultName===goal.name){
+    score++;streak++;
+    document.getElementById('score').textContent='очки: '+score;
+    document.getElementById('streak').textContent='серия: '+streak;
+    spawnP(250,SLOT_Y,goal.rgb,40);
+    sndGoal(); flashTimer=0.6;
+    setTimeout(()=>{queue=[];stage='pick';resultColor=null;pickGoal();},900);
+  } else {
+    streak=0;document.getElementById('streak').textContent='';
+    sndWrong(); flashTimer=0;
+    // hint: show what went wrong for 1s then allow retry
+  }
+}
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function drawPalette(){
+  for(let i=0;i<BASE.length;i++){
+    const bx=(W/2)+(i-1)*(PAL_R*2.8), by=PALETTE_Y;
+    ctx.beginPath();ctx.arc(bx,by,PAL_R,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${BASE[i].rgb})`;ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,0.25)';ctx.lineWidth=1.5;ctx.stroke();
+
+    // count how many of this in queue
+    const count=queue.filter(q=>q.name===BASE[i].name).length;
+    if(count>0){
+      ctx.fillStyle='rgba(255,255,255,0.3)';
+      ctx.font='bold 14px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('×'+count,bx,by);
+    }
+  }
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';
+}
+
+function drawSlots(){
+  // slot backgrounds
+  for(let i=0;i<3;i++){
+    const x=SLOT_XS[i];
+    const filled=i<queue.length;
+    const n=queue[i];
+
+    // slot outline
+    ctx.beginPath();ctx.arc(x,SLOT_Y,SLOT_R,0,Math.PI*2);
+    ctx.strokeStyle=filled?'rgba(255,255,255,0.4)':'rgba(255,255,255,0.12)';
+    ctx.lineWidth=2;ctx.stroke();
+
+    if(filled&&stage==='pick'){
+      ctx.beginPath();ctx.arc(x,SLOT_Y,SLOT_R-4,0,Math.PI*2);
+      ctx.fillStyle=`rgb(${n.rgb})`;ctx.fill();
+      // number
+      ctx.fillStyle='rgba(0,0,0,0.5)';
+      ctx.font='bold 16px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(i+1,x,SLOT_Y);
+    } else if(!filled&&stage==='pick'){
+      ctx.fillStyle='rgba(255,255,255,0.06)';
+      ctx.font='18px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(i+1,x,SLOT_Y);
+    }
+  }
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';
+
+  // arrows between slots (1→2→3)
+  if(stage==='pick'||stage==='animating'){
+    for(let i=0;i<2;i++){
+      const ax=SLOT_XS[i]+SLOT_R+8, ay=SLOT_Y;
+      ctx.fillStyle='rgba(255,255,255,0.18)';
+      ctx.font='20px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('→',ax+(SLOT_XS[i+1]-SLOT_XS[i]-SLOT_R*2)/2,ay);
+    }
+    ctx.textAlign='left';ctx.textBaseline='alphabetic';
+  }
+}
+
+function drawMixBtn(){
+  const active=stage==='pick'&&queue.length===3;
+  ctx.fillStyle=active?'rgba(255,255,255,0.15)':'rgba(255,255,255,0.04)';
+  ctx.strokeStyle=active?'rgba(255,255,255,0.55)':'rgba(255,255,255,0.1)';
+  ctx.lineWidth=2;
+  const{x,y,w,h}=MIX_BTN;
+  ctx.beginPath();ctx.roundRect(x-w/2,y-h/2,w,h,8);
+  ctx.fill();ctx.stroke();
+  ctx.fillStyle=active?'#fff':'rgba(255,255,255,0.25)';
+  ctx.font='bold 14px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('СМЕШАТЬ',x,y);
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';
+}
+
+function drawClearBtn(){
+  const{x,y,w,h}=CLEAR_BTN;
+  ctx.fillStyle='rgba(255,255,255,0.05)';
+  ctx.strokeStyle='rgba(255,255,255,0.15)';
+  ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.roundRect(x-w/2,y-h/2,w,h,8);
+  ctx.fill();ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,0.35)';
+  ctx.font='12px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('СБРОС',x,y);
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';
+}
+
+function drawMixAnim(dt){
+  if(!mixAnim||mixAnim.done)return;
+  const ma=mixAnim;
+  ma.t+=dt*1.8;
+
+  if(ma.phase===1){
+    // slot0 and slot1 move toward each other
+    const t=Math.min(ma.t,1);
+    const c1x=SLOT_XS[0]+(ma.midX-SLOT_XS[0])*t;
+    const c2x=SLOT_XS[1]+(ma.midX-SLOT_XS[1])*t;
+    const r=SLOT_R*(1-t*0.35);
+
+    // draw moving circles
+    ctx.beginPath();ctx.arc(c1x,SLOT_Y,r,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${ma.c1.rgb})`;ctx.globalAlpha=1-t*0.4;ctx.fill();
+    ctx.beginPath();ctx.arc(c2x,SLOT_Y,r,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${ma.c2.rgb})`;ctx.fill();
+    ctx.globalAlpha=1;
+
+    // slot 3 stays
+    ctx.beginPath();ctx.arc(SLOT_XS[2],SLOT_Y,SLOT_R,0,Math.PI*2);
+    ctx.strokeStyle='rgba(255,255,255,0.4)';ctx.lineWidth=2;ctx.stroke();
+    ctx.beginPath();ctx.arc(SLOT_XS[2],SLOT_Y,SLOT_R-4,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${ma.c3.rgb})`;ctx.fill();
+
+    if(ma.t>=1){
+      ma.phase=2;ma.t=0;
+      spawnP(ma.midX,SLOT_Y,ma.interRgb||[180,180,180],18);
+      if(ma.phase2Sound){}else{sndMix2();ma.phase2Sound=true;}
+    }
+  }
+
+  if(ma.phase===2){
+    const t=Math.min(ma.t,1);
+    // intermediate moves toward slot3
+    const interRgb=ma.interRgb||[180,180,180];
+    const ix=ma.midX+(SLOT_XS[2]-ma.midX)*t;
+    const iy=SLOT_Y;
+    const r=SLOT_R*(1-t*0.3);
+
+    ctx.beginPath();ctx.arc(ix,iy,r,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${interRgb})`;ctx.globalAlpha=1-t*0.4;ctx.fill();
+    ctx.globalAlpha=1;
+    // slot3 moving in
+    ctx.beginPath();ctx.arc(SLOT_XS[2],SLOT_Y,SLOT_R*(1-t*0.3),0,Math.PI*2);
+    ctx.fillStyle=`rgb(${ma.c3.rgb})`;ctx.globalAlpha=1-t*0.35;ctx.fill();
+    ctx.globalAlpha=1;
+
+    if(ma.t>=1){
+      ma.done=true;
+      finishMix();
+    }
+  }
+}
+
+function drawResult(dt){
+  if(stage!=='result'||!resultColor)return;
+  if(flashTimer>0) flashTimer-=dt;
+  const isWin=resultName===goal.name;
+
+  // big result circle in center
+  ctx.beginPath();ctx.arc(250,SLOT_Y,SLOT_R+8,0,Math.PI*2);
+  if(isWin&&flashTimer>0){
+    ctx.fillStyle=`rgba(255,255,200,${flashTimer*0.25})`;
+    ctx.fill();ctx.beginPath();ctx.arc(250,SLOT_Y,SLOT_R+8,0,Math.PI*2);
+  }
+  ctx.fillStyle=`rgb(${resultColor})`;
+  ctx.shadowColor=`rgb(${resultColor})`;ctx.shadowBlur=isWin?30:12;
+  ctx.fill();ctx.shadowBlur=0;
+  ctx.strokeStyle=isWin?'#fff':'rgba(255,255,255,0.4)';
+  ctx.lineWidth=isWin?3:1.5;ctx.stroke();
+
+  // label
+  ctx.fillStyle=isWin?'#fff':'#f55';
+  ctx.font='bold 14px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(isWin?'✓ '+resultName:'✗  '+( resultName||'???'),250,SLOT_Y+SLOT_R+20);
+  if(!isWin){
+    ctx.fillStyle='rgba(255,255,255,0.35)';ctx.font='12px monospace';
+    ctx.fillText('нажми СБРОС и попробуй другой порядок',250,SLOT_Y+SLOT_R+40);
+  }
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';
+}
+
+function drawParticles(){
+  for(const p of particles){
+    ctx.globalAlpha=p.life;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${p.rgb})`;ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+// Formula hint at top of slots
+function drawFormula(){
+  if(stage==='animating')return;
+  ctx.fillStyle='rgba(255,255,255,0.22)';
+  ctx.font='12px monospace';ctx.textAlign='center';
+  ctx.fillText('( 1 + 2 ) + 3 = цель',250,SLOT_Y-SLOT_R-16);
+  ctx.textAlign='left';
+}
+
+let last=0;
+function loop(ts){
+  const dt=Math.min((ts-last)/1000,0.05);last=ts;
+  ctx.clearRect(0,0,W,H);
+  if(!goal){requestAnimationFrame(loop);return;}
+
+  if(stage==='pick'){
+    drawFormula();
+    drawSlots();
+    drawMixBtn();
+    drawClearBtn();
+    drawPalette();
+  } else if(stage==='animating'){
+    // draw static c3 slot, rest animated
+    drawMixAnim(dt);
+  } else if(stage==='result'){
+    drawResult(dt);
+    drawClearBtn();
+    drawPalette();
+  }
+
+  for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.1;p.life-=dt*1.6;}
+  particles=particles.filter(p=>p.life>0);
+  drawParticles();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

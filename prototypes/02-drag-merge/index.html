@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=500, initial-scale=1">
+<title>02 · Drag-Merge</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; height: 100vh; font-family: monospace; overflow: hidden; }
+  #top { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+  #goal-label { color: #888; font-size: 12px; letter-spacing: 1px; }
+  #goal-swatch { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #fff; transition: background .3s; }
+  #timer { color: #fff; font-size: 22px; font-weight: bold; min-width: 36px; text-align: center; }
+  canvas { display: block; cursor: grab; }
+  #score { color: #aaa; font-size: 13px; margin-top: 8px; }
+  #overlay { position: fixed; inset: 0; background: rgba(10,10,20,0.92);
+             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #overlay h2 { color: #fff; font-size: 26px; letter-spacing: 2px; }
+  #overlay .sub { color: #aaa; font-size: 14px; }
+  #overlay .big { color: #fff; font-size: 48px; font-weight: bold; }
+  #overlay button { margin-top: 12px; padding: 10px 28px; background: #fff; color: #1a1a2e;
+                    border: none; font-family: monospace; font-size: 15px; cursor: pointer; border-radius: 4px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="goal-label">ЦЕЛЬ</div>
+  <div id="goal-swatch"></div>
+  <div id="timer">30</div>
+</div>
+<canvas id="c" width="500" height="460"></canvas>
+<div id="score">очки: 0</div>
+<div id="overlay">
+  <h2>DRAG-MERGE</h2>
+  <div class="sub">перетащи один круг на другой → смешай</div>
+  <div class="sub">за 30 секунд набери очков</div>
+  <button id="startBtn">СТАРТ</button>
+</div>
+
+<script>
+// ── Audio ──────────────────────────────────────────────────────────────────
+let _actx;
+function actx() { return _actx||(_actx=new(window.AudioContext||window.webkitAudioContext)()); }
+function tone(freq,type,dur,vol) {
+  const c=actx(),o=c.createOscillator(),g=c.createGain();
+  o.connect(g);g.connect(c.destination);
+  o.type=type;o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,c.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001,c.currentTime+dur);
+  o.start();o.stop(c.currentTime+dur);
+}
+function sndGrab()  { tone(700,'sine',0.07,0.07); }
+function sndMerge() { tone(550,'sine',0.1,0.10);setTimeout(()=>tone(770,'sine',0.12,0.08),55); }
+function sndGoal()  { [523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone(f,'sine',0.22,0.12),i*80)); }
+function sndTick()  { tone(440,'square',0.04,0.04); }
+
+// ── Data ───────────────────────────────────────────────────────────────────
+const BASE=[
+  {name:'red',rgb:[220,50,50]},{name:'yellow',rgb:[240,200,40]},{name:'blue',rgb:[50,80,220]}
+];
+const MIX={
+  'red+yellow':'orange','yellow+red':'orange',
+  'red+blue':'purple','blue+red':'purple',
+  'blue+yellow':'green','yellow+blue':'green',
+};
+const NAMED={
+  orange:[230,130,30],purple:[140,50,180],green:[60,160,60],
+  red:[220,50,50],yellow:[240,200,40],blue:[50,80,220],
+};
+const R=34;
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+
+// ── State ──────────────────────────────────────────────────────────────────
+let circles=[], dragging=null, dragOffX=0, dragOffY=0, goal=null, score=0, particles=[], timeLeft=30, running=false, timerInterval;
+
+function rndBase() { return {...BASE[Math.floor(Math.random()*BASE.length)]}; }
+
+function noOverlap(x,y,exclude) {
+  for (const c of circles) {
+    if(c===exclude)continue;
+    const dx=x-c.x,dy=y-c.y;
+    if(dx*dx+dy*dy<(R*2.3)*(R*2.3))return false;
+  }
+  return true;
+}
+function findSpot(ex) {
+  for(let t=0;t<300;t++){
+    const x=R*2+Math.random()*(500-R*4),y=R*2+Math.random()*(460-R*4);
+    if(noOverlap(x,y,ex))return[x,y];
+  }
+  return[R*2+Math.random()*(500-R*4),R*2+Math.random()*(460-R*4)];
+}
+
+function pickGoal() {
+  const keys=Object.keys(MIX), name=MIX[keys[Math.floor(Math.random()*keys.length)]];
+  goal={name,rgb:NAMED[name]};
+  document.getElementById('goal-swatch').style.background=`rgb(${goal.rgb})`;
+}
+
+function startGame() {
+  score=0; particles=[]; dragging=null; circles=[]; timeLeft=30; running=true;
+  for(let i=0;i<6;i++){
+    const d={x:-999,y:-999};circles.push(d);
+    const[x,y]=findSpot(d);
+    circles[i]={...rndBase(),x,y,vx:0,vy:0,scale:1};
+  }
+  pickGoal();
+  document.getElementById('score').textContent='очки: 0';
+  document.getElementById('timer').style.color='#fff';
+  document.getElementById('overlay').classList.add('hidden');
+  clearInterval(timerInterval);
+  timerInterval=setInterval(()=>{
+    timeLeft--;
+    document.getElementById('timer').textContent=timeLeft;
+    if(timeLeft<=5){sndTick();document.getElementById('timer').style.color='#ff5555';}
+    if(timeLeft<=0){clearInterval(timerInterval);running=false;showEnd();}
+  },1000);
+}
+
+function showEnd() {
+  const ov=document.getElementById('overlay');
+  ov.innerHTML=`<h2>ВРЕМЯ!</h2><div class="sub">результат</div>
+    <div class="big">${score}</div><div class="sub">очков за 30 секунд</div>
+    <button onclick="startGame()">ЕЩЁ РАЗ</button>`;
+  ov.classList.remove('hidden');
+}
+
+document.getElementById('startBtn').onclick=startGame;
+
+function spawnP(x,y,rgb,n){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,s=2+Math.random()*5;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1,life:1,rgb,size:5+Math.random()*6});
+  }
+}
+
+function getPos(e) {
+  const r=canvas.getBoundingClientRect(),sx=500/r.width,sy=460/r.height;
+  if(e.touches)return[(e.touches[0].clientX-r.left)*sx,(e.touches[0].clientY-r.top)*sy];
+  return[(e.clientX-r.left)*sx,(e.clientY-r.top)*sy];
+}
+function hitTest(mx,my){
+  for(let i=circles.length-1;i>=0;i--){
+    const c=circles[i],dx=mx-c.x,dy=my-c.y;
+    if(dx*dx+dy*dy<R*R)return i;
+  }
+  return -1;
+}
+
+canvas.addEventListener('mousedown',startDrag);
+canvas.addEventListener('touchstart',e=>{e.preventDefault();startDrag(e);},{passive:false});
+function startDrag(e){
+  if(!running)return;
+  const[mx,my]=getPos(e);
+  const hit=hitTest(mx,my);
+  if(hit===-1)return;
+  dragging=hit; dragOffX=mx-circles[hit].x; dragOffY=my-circles[hit].y;
+  canvas.style.cursor='grabbing'; sndGrab();
+}
+
+window.addEventListener('mousemove',moveDrag);
+window.addEventListener('touchmove',e=>{e.preventDefault();moveDrag(e);},{passive:false});
+function moveDrag(e){
+  if(dragging===null)return;
+  const[mx,my]=getPos(e);
+  const c=circles[dragging];
+  // velocity for momentum
+  c.vx=(mx-dragOffX-c.x)*0.7;
+  c.vy=(my-dragOffY-c.y)*0.7;
+  c.x=mx-dragOffX; c.y=my-dragOffY;
+}
+
+window.addEventListener('mouseup',endDrag);
+window.addEventListener('touchend',endDrag);
+function endDrag(){
+  if(dragging===null)return;
+  canvas.style.cursor='grab';
+  const dc=circles[dragging];
+  for(let i=0;i<circles.length;i++){
+    if(i===dragging)continue;
+    const c=circles[i],dx=dc.x-c.x,dy=dc.y-c.y;
+    if(dx*dx+dy*dy<(R*1.6)*(R*1.6)){
+      const key=dc.name+'+'+c.name;
+      const mixed=MIX[key]||MIX[c.name+'+'+dc.name];
+      if(mixed){
+        const mx=(dc.x+c.x)/2,my=(dc.y+c.y)/2;
+        spawnP(mx,my,NAMED[mixed],22); sndMerge();
+        c.name=mixed; c.rgb=[...NAMED[mixed]]; c.x=mx; c.y=my; c.scale=1.5;
+        circles.splice(dragging,1);
+        const[nx,ny]=findSpot(null);
+        circles.push({...rndBase(),x:nx,y:ny,scale:0.1,vx:0,vy:0});
+        if(mixed===goal.name){
+          score++; document.getElementById('score').textContent='очки: '+score;
+          spawnP(mx,my,goal.rgb,36); sndGoal();
+          setTimeout(pickGoal,400);
+        }
+      }
+      dragging=null; return;
+    }
+  }
+  // apply momentum on drop
+  dragging=null;
+}
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function drawParticles(){
+  for(const p of particles){
+    ctx.globalAlpha=p.life;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${p.rgb})`;ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+let last=0;
+function loop(ts){
+  const dt=Math.min((ts-last)/1000,0.05);last=ts;
+  ctx.clearRect(0,0,500,460);
+  if(!circles.length){requestAnimationFrame(loop);return;}
+
+  // physics for non-dragged circles (soft repulsion + wall bounce + momentum decay)
+  for(let i=0;i<circles.length;i++){
+    if(i===dragging)continue;
+    const c=circles[i];
+    // wall bounce
+    if(c.x<R){c.x=R;c.vx=Math.abs(c.vx)*0.5;}
+    if(c.x>500-R){c.x=500-R;c.vx=-Math.abs(c.vx)*0.5;}
+    if(c.y<R){c.y=R;c.vy=Math.abs(c.vy)*0.5;}
+    if(c.y>460-R){c.y=460-R;c.vy=-Math.abs(c.vy)*0.5;}
+    // soft repulsion from others
+    for(let j=i+1;j<circles.length;j++){
+      if(j===dragging)continue;
+      const d=circles[j],dx=c.x-d.x,dy=c.y-d.y;
+      const dist2=dx*dx+dy*dy,minD=R*2.1;
+      if(dist2<minD*minD&&dist2>0.01){
+        const dist=Math.sqrt(dist2),force=(minD-dist)/minD*0.6;
+        const nx=dx/dist,ny=dy/dist;
+        c.vx+=nx*force;c.vy+=ny*force;
+        d.vx-=nx*force;d.vy-=ny*force;
+      }
+    }
+    c.x+=c.vx*dt*60;c.y+=c.vy*dt*60;
+    c.vx*=0.88;c.vy*=0.88;
+    c.scale+=(1-c.scale)*0.14;
+  }
+
+  for(let i=0;i<circles.length;i++){
+    const c=circles[i],r=R*c.scale,isDrag=i===dragging;
+    ctx.save();ctx.translate(c.x,c.y);
+    if(isDrag){ctx.shadowColor=`rgb(${c.rgb})`;ctx.shadowBlur=22;}
+    ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);
+    ctx.fillStyle=`rgb(${c.rgb})`;ctx.fill();
+    ctx.strokeStyle=isDrag?'#fff':'rgba(255,255,255,0.22)';
+    ctx.lineWidth=isDrag?2.5:1.5;ctx.stroke();
+    ctx.shadowBlur=0;ctx.restore();
+  }
+
+  for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.1;p.life-=dt*1.8;}
+  particles=particles.filter(p=>p.life>0);
+  drawParticles();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
